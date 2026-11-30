@@ -32,6 +32,7 @@
 
 #include "CrossPointSettings.h"
 #include "CrossPointState.h"
+#include "DigestFetch.h"
 #include "KOReaderCredentialStore.h"
 #include "LcpPassphraseStore.h"
 #include "MappedInputManager.h"
@@ -592,6 +593,8 @@ void setup() {
   silentRebootMagic = 0;
   silentRebootTarget = 0;
   silentRebootPayload = 0;
+  // A silent reboot continues the same wake, so it keeps that wake's digest attempt.
+  if (!isSilentReboot) DigestFetch::startNewWake();
 
   gpio.begin();
   powerManager.begin();
