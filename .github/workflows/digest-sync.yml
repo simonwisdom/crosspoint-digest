@@ -5,7 +5,9 @@ name: Digest sync
 # crosspoint-<version>-digest.<revision> unless that release exists. The
 # revision counts the digest commits, so a digest-only fix is published too.
 # The device's "Check for updates" reads this repo's latest release.
-# A rebase conflict opens an issue instead of publishing anything.
+# In the two list files where both sides only add lines, a clash keeps both sides.
+# Any other rebase conflict opens an issue and fails that run once; while the
+# issue is open, later runs pass with a warning and publish nothing.
 # Each run re-enables this workflow, so GitHub's 60-day pause for quiet repos
 # never starts.
 # Run it by hand with: gh workflow run digest-sync.yml -R <owner>/<repo>
@@ -36,6 +38,9 @@ jobs:
         with:
           ref: digest
           fetch-depth: 0
+          # GitHub refuses pushes that change workflow files from the job's own token,
+          # and CrossPoint releases often do. This deploy key may push them.
+          ssh-key: ${{ secrets.DIGEST_PUSH_KEY }}
 
       - name: Rebase onto the latest CrossPoint release
         id: upstream
@@ -47,17 +52,24 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           NEW_TAG="$(gh api "repos/$UPSTREAM_REPO/releases/latest" --jq .tag_name)"
           old_tag="$(cat digest/UPSTREAM_TAG)"
+          # Lists that both sides add lines to. The build rejects duplicate entries.
+          printf '%s merge=union\n' test/CMakeLists.txt lib/I18n/translations/english.yaml >> .git/info/attributes
           git fetch --no-tags "https://github.com/$UPSTREAM_REPO.git" \
             "refs/tags/$old_tag:refs/upstream/old" "refs/tags/$NEW_TAG:refs/upstream/new"
           if [ "$old_tag" != "$NEW_TAG" ] && ! git rebase --onto refs/upstream/new refs/upstream/old digest; then
             conflicts="$(git diff --name-only --diff-filter=U)"
             git rebase --abort
             title="Digest changes don't apply to CrossPoint $NEW_TAG"
-            if [ -z "$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "$title in:title" --json number --jq '.[].number')" ]; then
-              printf 'Rebasing the digest commits from %s onto %s conflicts in:\n\n```\n%s\n```\n\nThe device keeps its current firmware until this is fixed.\n' \
-                "$old_tag" "$NEW_TAG" "$conflicts" > issue.md
-              gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --body-file issue.md
+            open_issue="$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --limit 200 --json number,title \
+              | jq -r --arg title "$title" 'map(select(.title == $title))[0].number // empty')"
+            if [ -n "$open_issue" ]; then
+              echo "::warning::$title. Already reported in issue #$open_issue."
+              echo "needed=false" >> "$GITHUB_OUTPUT"
+              exit 0
             fi
+            printf 'Rebasing the digest commits from %s onto %s conflicts in:\n\n```\n%s\n```\n\nThe device keeps its current firmware until this is fixed.\n' \
+              "$old_tag" "$NEW_TAG" "$conflicts" > issue.md
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --body-file issue.md
             exit 1
           fi
           if [ "$old_tag" != "$NEW_TAG" ]; then
